@@ -6,8 +6,8 @@ notice under `/etc/motd.d`.
 
 ## Build and verify
 
-Use a Linux build host with just, mkosi 27, systemd-analyze with the architectures
-command, EROFS tools, sfdisk, OpenSSL, veritysetup, Python 3.10+, Node.js and zstd.
+Use a Linux build host with just, mkosi 27, systemd-repart,
+EROFS tools, sfdisk, OpenSSL, veritysetup, Python 3.10+, Node.js and zstd.
 Supply an external private key and a certificate trusted by the appliance for
 dm-verity. Keep private keys outside this checkout.
 

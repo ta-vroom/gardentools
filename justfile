@@ -14,7 +14,11 @@ build key cert:
             --cache-directory="$PWD/target/cache" --cache-only=always --force build
     done
     python3 verify.py "$cert"
-    arch=$(LC_ALL=C systemd-analyze architectures | awk '$2 == "native" { print $1 }')
+    case "$(uname -m)" in
+        x86_64) arch=x86-64 ;;
+        aarch64) arch=arm64 ;;
+        *) arch=$(LC_ALL=C systemd-analyze architectures | awk '$2 == "native" { print $1 }') ;;
+    esac
     test -n "$arch"
     assets=()
     for name in gardenwall-plugin-example gardenwall-plugin-example-config; do

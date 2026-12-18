@@ -51,12 +51,15 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Prepare mkosi build environment
+      - name: setup-mkosi
+        uses: systemd/mkosi@v27
+
+      - name: Install build and verification tools
         run: |
-          docker build -t example-builder - <<'DOCKERFILE'
-          FROM fedora:44
-          RUN dnf -y install mkosi just systemd /usr/bin/systemd-repart erofs-utils cryptsetup util-linux nodejs openssl python3 zstd dnf5 && dnf clean all
-          RUN mkosi --version && command -v sfdisk && command -v veritysetup
+          sudo apt-get update
+          sudo apt-get install -y just cryptsetup-bin erofs-utils fdisk zstd dnf
+          mkosi --version
+          command -v veritysetup
           DOCKERFILE
 
       - name: Build and verify signed sysext and confext
@@ -74,10 +77,7 @@ jobs:
             openssl req -new -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=Test \
               -keyout "$keys/key.pem" -out "$keys/cert.pem"
           fi
-          docker run --rm --privileged --network none \
-            -v "$keys:/keys:ro" -v "$PWD:/work" -w /work \
-            example-builder just build /keys/key.pem /keys/cert.pem
-          sudo chown -R "$(id -u):$(id -g)" target/release
+          just build "$keys/key.pem" "$keys/cert.pem"
 
       - name: Sign and verify sysupdate checksums
         if: github.event_name == 'push'
