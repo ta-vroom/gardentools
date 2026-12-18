@@ -1,0 +1,107 @@
+name: Build and release example plugin
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: example-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: ${{ github.event_name == 'push' && 'production' || 'validation' }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Check plugin version
+        run: |
+          version=$(jq -er .version plugins/example/sysext/mkosi.extra/usr/share/gardenwall/plugins/example/manifest.json)
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [[ $GITHUB_EVENT_NAME == push && $GITHUB_REF_NAME != "v$version" ]]; then
+            echo "::error::Expected tag v$version"
+            exit 1
+          fi
+
+      - name: Prepare mkosi build environment
+        run: |
+          docker build -t example-builder - <<'DOCKERFILE'
+          FROM fedora:44
+          RUN dnf -y install mkosi just systemd /usr/bin/systemd-repart erofs-utils cryptsetup util-linux nodejs openssl python3 zstd dnf5 && dnf clean all
+          RUN mkosi --version && command -v sfdisk && command -v veritysetup
+          DOCKERFILE
+
+      - name: Build and verify signed sysext and confext
+        env:
+          VERITY_KEY: ${{ secrets.GARDENTOOLS_VERITY_KEY }}
+          VERITY_CERT: ${{ secrets.GARDENTOOLS_VERITY_CERT }}
+        run: |
+          keys=$(mktemp -d)
+          trap 'rm -rf "$keys"' EXIT
+          umask 077
+          if [[ $GITHUB_EVENT_NAME == push ]]; then
+            printf '%s\n' "${VERITY_KEY:?Missing verity key}" > "$keys/key.pem"
+            printf '%s\n' "${VERITY_CERT:?Missing verity certificate}" > "$keys/cert.pem"
+          else
+            openssl req -new -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=Test \
+              -keyout "$keys/key.pem" -out "$keys/cert.pem"
+          fi
+          docker run --rm --privileged --network none \
+            -v "$keys:/keys:ro" -v "$PWD:/work" -w /work \
+            example-builder just build /keys/key.pem /keys/cert.pem
+          sudo chown -R "$(id -u):$(id -g)" target/release
+
+      - name: Sign and verify sysupdate checksums
+        if: github.event_name == 'push'
+        working-directory: target/release
+        env:
+          PRIVATE_KEY: ${{ secrets.GARDENTOOLS_GPG_PRIVATE_KEY }}
+          PASSPHRASE: ${{ secrets.GARDENTOOLS_GPG_PASSPHRASE }}
+          FINGERPRINT: ${{ vars.GARDENTOOLS_GPG_FINGERPRINT }}
+        run: |
+          export GNUPGHOME
+          GNUPGHOME=$(mktemp -d)
+          trap 'gpgconf --kill gpg-agent || true; rm -rf "$GNUPGHOME"' EXIT
+          printf '%s\n' "${PRIVATE_KEY:?Missing GPG key}" | gpg --batch --import
+          sha256sum --check SHA256SUMS
+          gpg --batch --pinentry-mode loopback --passphrase-fd 0 \
+            --local-user "${FINGERPRINT:?Missing fingerprint}" --detach-sign \
+            --output SHA256SUMS.gpg SHA256SUMS <<< "$PASSPHRASE"
+          gpg --batch --verify SHA256SUMS.gpg SHA256SUMS
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: example-x86-64
+          path: target/release/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: example-x86-64
+      - name: Publish complete GardenTools release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum --check SHA256SUMS
+          version=${GITHUB_REF_NAME#v}
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --latest --title "GardenTools $version" --generate-notes \
+            SHA256SUMS SHA256SUMS.gpg \
+            "gardenwall-plugin-example_${version}_x86-64.raw.zst" \
+            "gardenwall-plugin-example-config_${version}_x86-64.raw.zst"
