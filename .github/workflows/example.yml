@@ -3,17 +3,46 @@ name: Build and release example plugin
 on:
   workflow_dispatch:
   push:
-    tags: ['v*']
+    branches: [master]
 
 permissions:
   contents: read
 
 concurrency:
-  group: example-${{ github.ref }}
+  group: example-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.plugin.outputs.version }}
+      build: ${{ steps.plugin.outputs.build }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Check manifest and existing release tags
+        id: plugin
+        run: |
+          version=$(jq -er .version plugins/example/sysext/mkosi.extra/usr/share/gardenwall/plugins/example/manifest.json)
+          if ! [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Expected a numeric X.Y.Z plugin version"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [[ $GITHUB_EVENT_NAME == push ]] && git show-ref --verify --quiet "refs/tags/v$version"; then
+            echo "::notice::Tag v$version already exists. Skipping release."
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+
   build:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: ${{ github.event_name == 'push' && 'production' || 'validation' }}
@@ -21,15 +50,6 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-
-      - name: Check plugin version
-        run: |
-          version=$(jq -er .version plugins/example/sysext/mkosi.extra/usr/share/gardenwall/plugins/example/manifest.json)
-          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          if [[ $GITHUB_EVENT_NAME == push && $GITHUB_REF_NAME != "v$version" ]]; then
-            echo "::error::Expected tag v$version"
-            exit 1
-          fi
 
       - name: Prepare mkosi build environment
         run: |
@@ -86,7 +106,7 @@ jobs:
 
   publish:
     if: github.event_name == 'push'
-    needs: build
+    needs: [plan, build]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -96,12 +116,12 @@ jobs:
           name: example-x86-64
       - name: Publish complete GardenTools release
         env:
+          VERSION: ${{ needs.plan.outputs.version }}
           GH_TOKEN: ${{ github.token }}
         run: |
           sha256sum --check SHA256SUMS
-          version=${GITHUB_REF_NAME#v}
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --latest --title "GardenTools $version" --generate-notes \
+          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --latest --title "GardenTools $VERSION" --generate-notes \
             SHA256SUMS SHA256SUMS.gpg \
-            "gardenwall-plugin-example_${version}_x86-64.raw.zst" \
-            "gardenwall-plugin-example-config_${version}_x86-64.raw.zst"
+            "gardenwall-plugin-example_${VERSION}_x86-64.raw.zst" \
+            "gardenwall-plugin-example-config_${VERSION}_x86-64.raw.zst"

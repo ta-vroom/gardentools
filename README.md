@@ -38,8 +38,9 @@ x86-64 build with a disposable verity signer. Download the example-x86-64
 artifact to inspect the images. Manual runs never publish or sign SHA256SUMS.
 
 For releases, create a protected GitHub environment named `production`. Restrict
-it to reviewed release tags, require approval and protect tag creation with a
-repository ruleset. Put signing secrets only in that environment.
+it to the protected `master` branch and store signing secrets only there.
+Require approval if you want a manual signing gate. Repository rules must allow
+the publish job to create `v*` tags and releases.
 
 | Setting | Value |
 | --- | --- |
@@ -49,9 +50,13 @@ repository ruleset. Put signing secrets only in that environment.
 | Secret `GARDENTOOLS_GPG_PASSPHRASE` | Passphrase for the GPG key |
 | Variable `GARDENTOOLS_GPG_FINGERPRINT` | Full release key fingerprint |
 
-After merging the plugin and workflow, push a tag matching the manifest version
-(e.g. `v1.0.0`). The workflow builds both images with mkosi, verifies them,
-signs and checks SHA256SUMS, then publishes all four files as the latest GitHub
-release. Only the publish job requests repository write access. Publish newer
-versions in order. A tag replaces the latest download set for the whole repo,
-so extend the asset list before adding more plugins or architectures.
+Each push to `master` checks the example manifest version. If the matching tag
+already exists, the run skips the build and release. Otherwise, after both
+images pass verification and the checksums are signed, the publish job creates
+the tag at the exact commit that was built and publishes all four assets as
+the latest release. Only this job requests repository write access.
+
+For example, merging version `1.0.1` creates `v1.0.1`. Do not pre-create the tag.
+The first push with this workflow also releases the current version if untagged.
+Use increasing versions and extend the release asset list before adding more
+plugins or architectures to the shared latest download endpoint.
